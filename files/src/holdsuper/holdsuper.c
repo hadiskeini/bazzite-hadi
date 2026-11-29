@@ -190,8 +190,45 @@ static struct source *slot_for(const char *phys) {
     return NULL;
 }
 
+static bool sysfs_read(const char *node, const char *file, char *buf, size_t len) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "/sys/class/input/%s/device/%s", node, file);
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    bool ok = fgets(buf, (int)len, f) != NULL;
+    fclose(f);
+    if (ok) buf[strcspn(buf, "\n")] = 0;
+    return ok;
+}
+
+// sysfs prints a capability bitmap as hex longs, most significant first.
+static bool sysfs_bit(const char *node, const char *cap, int bit) {
+    char file[64], buf[1024];
+    snprintf(file, sizeof file, "capabilities/%s", cap);
+    if (!sysfs_read(node, file, buf, sizeof buf)) return false;
+    int want = bit / (int)(8 * sizeof(unsigned long)), words = 0;
+    for (char *p = buf; *p; p++) words += (p == buf || p[-1] == ' ') && *p != ' ';
+    char *tok = strtok(buf, " ");
+    for (int i = words - 1; tok; i--, tok = strtok(NULL, " "))
+        if (i == want) return (strtoul(tok, NULL, 16) >> (bit % (8 * sizeof(unsigned long)))) & 1UL;
+    return false;
+}
+
+static bool sysfs_candidate(const char *node) {
+    char v[16], p[16], phys[64] = "";
+    if (!sysfs_read(node, "id/vendor", v, sizeof v) || !sysfs_read(node, "id/product", p, sizeof p)) return false;
+    sysfs_read(node, "phys", phys, sizeof phys);
+    if (!strncmp(phys, PHYS_TAG, strlen(PHYS_TAG))) return false;
+    unsigned long vendor = strtoul(v, NULL, 16), product = strtoul(p, NULL, 16);
+    bool idmatch = false;
+    for (int i = 0; i < n_ids; i++) idmatch |= vendor == ids[i].vendor && product == ids[i].product;
+    return idmatch && sysfs_bit(node, "key", button) && sysfs_bit(node, "rel", REL_X);
+}
+
 // Grab each matching node that is not grabbed yet. A node with a button physically down is left for the
 // next tick: a press libinput saw would otherwise never see its release and stay stuck.
+// Nodes are filtered in sysfs before open: each evdev close waits for an RCU grace period (10-70 ms), and
+// while this loop runs the mouse is not read, so opening all ~30 nodes froze the pointer for over a second.
 static void scan_sources(void) {
     DIR *d = opendir("/dev/input");
     if (!d) return;
@@ -204,7 +241,7 @@ static void scan_sources(void) {
         if (stat(path, &st) < 0) continue;
         bool have = false;
         for (int i = 0; i < MAX_SRC; i++) have |= srcs[i].fd >= 0 && srcs[i].rdev == st.st_rdev;
-        if (have) continue;
+        if (have || !sysfs_candidate(e->d_name)) continue;
         int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) continue;
         struct input_id id;
