@@ -28,6 +28,17 @@ stages:
             /src/main.cpp -o /out/tabbar.so
             || echo "WARNING: tabbar plugin did not build; the image ships without it"; }
 
+  - name: egl-yuv709
+    from: registry.fedoraproject.org/fedora:45
+    modules:
+      - type: files
+        files:
+          - source: src/egl-yuv709
+            destination: /src
+      - type: script
+        snippets:
+          - dnf -y install gcc && mkdir -p /out && gcc -O2 -Wall -fPIC -shared -o /out/libEGL_yuv709.so.0 /src/egl-yuv709.c -ldl
+
   - name: v4l2loopback
     from: quay.io/fedora/fedora-silverblue:45
     modules:
@@ -60,6 +71,7 @@ stages:
 modules:
   - from-file: vm-host.yml
   - from-file: hyprland.yml
+  - from-file: egl-yuv709.yml
   - type: gschema-overrides
     include:
       - zz1-common.gschema.override

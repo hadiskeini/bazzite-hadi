@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://schema.blue-build.org/module-list-v1.json
+# Both images: Brave's EGL vendor that corrects the colours of hardware-decoded BT.709 video. The wrappers load it.
+modules:
+  - type: files
+    files:
+      - source: egl-yuv709
+        destination: /
+  - type: copy
+    from: egl-yuv709
+    src: /out/libEGL_yuv709.so.0
+    dest: /usr/lib64/brave-origin/

@@ -14,6 +14,7 @@ The OS images for two machines, built with [BlueBuild](https://blue-build.org):
 - `recipes/hyprland.yml` — both images: the Hyprland session with the shell Frost next to GNOME, `hyprland-git`
   (upstream main) from the COPR lionheartp/Hyprland; its version is in the fingerprint, so a new build rebuilds
 - `recipes/vm.yml` — vm-silverblue: base image, build stages, module order
+- `recipes/egl-yuv709.yml` — both images: Brave's EGL vendor that corrects BT.709 colours of hardware-decoded video
 - `recipes/vm-host.yml` — facts about vm-silverblue (Mesa for Venus, the camera module, OmacVM's GPU driver and
   shims, OmacVM udev rules)
 - `docs/quirks.md` — workarounds that exist only because of a gap elsewhere, and when to check them

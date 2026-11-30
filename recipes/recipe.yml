@@ -32,6 +32,17 @@ stages:
         snippets:
           - dnf -y install gcc vulkan-headers && mkdir -p /out && gcc -shared -fPIC -O2 -Wall -Wno-misleading-indentation -o /out/libvkpace.so /src/vkpace.c -lm -lpthread
 
+  - name: egl-yuv709
+    from: registry.fedoraproject.org/fedora:45
+    modules:
+      - type: files
+        files:
+          - source: src/egl-yuv709
+            destination: /src
+      - type: script
+        snippets:
+          - dnf -y install gcc && mkdir -p /out && gcc -O2 -Wall -fPIC -shared -o /out/libEGL_yuv709.so.0 /src/egl-yuv709.c -ldl
+
   - name: tabbar
     from: registry.fedoraproject.org/fedora:45
     modules:
@@ -62,6 +73,7 @@ modules:
   - from-file: shared.yml
   - from-file: pc.yml
   - from-file: hyprland.yml
+  - from-file: egl-yuv709.yml
   # dnf scriptlets leave files in /run; it is a tmpfs at runtime, and bootc container lint flags them.
   - type: script
     snippets:

@@ -3,6 +3,9 @@
 
 # Brave writes web-app launchers with Exec from CHROME_WRAPPER, else from the raw binary, which skips the flags below.
 export CHROME_WRAPPER=/usr/bin/brave-origin
+# Chromium tags limited-range BT.709 video frames as BT.601 in its EGL import (red 255 showed as 234).
+[ -z "${__EGL_VENDOR_LIBRARY_FILENAMES:-}" ] &&
+  export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib64/brave-origin/egl-yuv709.json:/usr/share/glvnd/egl_vendor.d/50_mesa.json
 
 dataDir="${XDG_CONFIG_HOME:-$HOME/.config}/BraveSoftware/Brave-Origin"
 for arg in "$@"; do
