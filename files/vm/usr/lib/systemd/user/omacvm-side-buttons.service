@@ -1,6 +1,8 @@
 [Unit]
 Description=OmacVM: mouse side buttons (F18/F19 from the Mac) to buttons and Super
 After=graphical-session.target
+# Not for root: `sudo` starts root's user manager, and a second copy gives every button twice.
+ConditionUser=!@system
 # Not on GDM's login screen: its user cannot open /dev/uinput, and a restart every 2 s follows.
 ConditionUser=!gdm-greeter
 
