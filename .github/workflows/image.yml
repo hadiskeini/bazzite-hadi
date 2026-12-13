@@ -92,7 +92,7 @@ jobs:
           major=$(skopeo inspect --format '{{index .Labels "org.opencontainers.image.version"}}' "docker://${{ inputs.base }}" \
             | grep -oE '[0-9]+' | head -n1)
           tag="${GITHUB_SHA::7}-staging-$major"
-          digest="sha256:$(skopeo inspect --raw "docker://$IMAGE:$tag" | sha256sum | cut -d' ' -f1)"
+          digest="sha256:$(skopeo inspect --retry-times 3 --raw "docker://$IMAGE:$tag" | sha256sum | cut -d' ' -f1)"
           echo "$IMAGE:$tag is $digest"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
@@ -148,8 +148,8 @@ jobs:
           # Without --preserve-digests a changed manifest gets a new digest, and the signature no longer matches.
           # The date tag is for a rollback to a known day: rpm-ostree rebase ...:<YYYYMMDD>.
           for tag in latest "$(date -u +%Y%m%d)"; do
-            skopeo copy --all --preserve-digests "docker://$IMAGE@$DIGEST" "docker://$IMAGE:$tag"
-            now="sha256:$(skopeo inspect --raw "docker://$IMAGE:$tag" | sha256sum | cut -d' ' -f1)"
+            skopeo copy --retry-times 3 --all --preserve-digests "docker://$IMAGE@$DIGEST" "docker://$IMAGE:$tag"
+            now="sha256:$(skopeo inspect --retry-times 3 --raw "docker://$IMAGE:$tag" | sha256sum | cut -d' ' -f1)"
             echo "$IMAGE:$tag is $now"
             [ "$now" = "$DIGEST" ]
           done
