@@ -21,7 +21,10 @@
 //   - the window's process or one of its ancestors runs a *.exe (Wine under Faugus/Flatpak, where
 //     environ is unreadable but cmdline is) or is Steam's `reaper SteamLaunch` (native Steam games),
 //   - the extra classes from the preferences, and optionally any fullscreen window.
+//
+// While a game is focused, every Hyper shortcut (Caps = Hyper: the app launchers) is filtered out.
 
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
@@ -95,6 +98,7 @@ export default class HoldSuperExtension extends Extension {
         this._cancellable = null;
         this._retryId = 0;
         this._sentPass = null;
+        this._inGame = false;
         this._focusWindow = null;
         this._windowSignals = [];
         this._gameProcess = new WeakMap();
@@ -108,6 +112,8 @@ export default class HoldSuperExtension extends Extension {
             this._settings.connect('changed::game-classes', () => this._readGameSettings()),
         ];
         this._focusId = global.display.connect('notify::focus-window', () => this._onFocus());
+        this._filterId = global.window_manager.connect('filter-keybinding', (wm, binding) =>
+            this._inGame && (binding.get_modifiers() & Clutter.ModifierType.HYPER_MASK) !== 0);
 
         const mode = Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW;
         Main.wm.addKeybinding('minimize-under-pointer', this._settings, Meta.KeyBindingFlags.NONE, mode, () => {
@@ -127,6 +133,7 @@ export default class HoldSuperExtension extends Extension {
 
     disable() {
         global.display.disconnect(this._focusId);
+        global.window_manager.disconnect(this._filterId);
         Main.wm.removeKeybinding('minimize-under-pointer');
         Main.wm.removeKeybinding('close-under-pointer');
         this._unwatchWindow();
@@ -272,7 +279,8 @@ export default class HoldSuperExtension extends Extension {
 
     _update() {
         const win = this._focusWindow;
-        const pass = win && !win.unmanaging && this._isGame(win) ? 1 : 0;
+        this._inGame = Boolean(win && !win.unmanaging && this._isGame(win));
+        const pass = this._inGame ? 1 : 0;
         if (pass === this._sentPass)
             return;
         if (this._send(`pass ${pass}\n`))
