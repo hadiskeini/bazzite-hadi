@@ -1,0 +1,110 @@
+#!/usr/bin/python3
+"""Block the Valve relay sites that a user lists in ~/.config/valve-block/regions.
+
+valve-block apply USER   (root, from valve-block@USER.service) fills the nftables table inet valve_block
+valve-block status       (anyone) prints /run/valve-block/status.json
+"""
+import ipaddress
+import json
+import os
+import pwd
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+
+APPID = 1422450
+URL = f"https://api.steampowered.com/ISteamApps/GetSDRConfig/v1/?appid={APPID}"
+CACHE = "/var/cache/valve-block/sdr.json"
+STATUS = "/run/valve-block/status.json"
+TABLE = "inet valve_block"
+CODE = re.compile(r"^[a-z0-9]{2,8}$")
+
+
+def read_regions(user):
+    pw = pwd.getpwnam(user)
+    path = os.path.join(pw.pw_dir, ".config/valve-block/regions")
+    try:
+        # root reads a file the user controls: no symlink, owned by that user, codes only
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return path, []
+    with os.fdopen(fd) as f:
+        if os.fstat(f.fileno()).st_uid != pw.pw_uid:
+            raise SystemExit(f"{path} is not owned by {user}")
+        words = [line.split("#", 1)[0].strip() for line in f.read(65536).splitlines()]
+    return path, [w for w in words if w]
+
+
+def sdr_config():
+    try:
+        with urllib.request.urlopen(URL, timeout=20) as r:
+            data = json.load(r)
+        if not data.get("pops"):
+            raise ValueError("no pops in the answer")
+        os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+        with open(CACHE + ".tmp", "w") as f:
+            json.dump(data, f)
+        os.replace(CACHE + ".tmp", CACHE)
+        return data, "fetched", None
+    except Exception as e:
+        try:
+            with open(CACHE) as f:
+                return json.load(f), "cache", str(e)
+        except OSError:
+            return None, "none", str(e)
+
+
+def apply(user):
+    path, words = read_regions(user)
+    status = {"time": int(time.time()), "file": path, "regions": [], "unknown": [], "addresses": 0}
+    if words:
+        data, source, err = sdr_config()
+        status.update(source=source, error=err)
+        pops = (data or {}).get("pops", {})
+        addrs = set()
+        for w in words:
+            if w not in pops:
+                if CODE.match(w):
+                    status["unknown"].append(w)
+                continue
+            status["regions"].append({"code": w, "name": pops[w].get("desc", w)})
+            for relay in pops[w].get("relays", []):
+                addrs.add(str(ipaddress.IPv4Address(relay["ipv4"])))
+        status["addresses"] = len(addrs)
+    else:
+        addrs = set()
+    script = f"table {TABLE}\ndelete table {TABLE}\n"
+    if addrs:
+        script += (
+            f"table {TABLE} {{\n"
+            f"  set relays {{ type ipv4_addr; elements = {{ {', '.join(sorted(addrs))} }} }}\n"
+            "  chain output { type filter hook output priority filter; ip daddr @relays drop; }\n"
+            "  chain input { type filter hook input priority filter; ip saddr @relays drop; }\n"
+            "}\n"
+        )
+    subprocess.run(["nft", "-f", "-"], input=script, text=True, check=True)
+    status["active"] = bool(addrs)
+    os.makedirs(os.path.dirname(STATUS), exist_ok=True)
+    with open(STATUS + ".tmp", "w") as f:
+        json.dump(status, f, indent=1)
+    os.chmod(STATUS + ".tmp", 0o644)
+    os.replace(STATUS + ".tmp", STATUS)
+    if words and not addrs:
+        raise SystemExit(f"nothing blocked: {status.get('error') or 'no listed region has relays'}")
+
+
+def main():
+    if sys.argv[1:2] == ["apply"] and len(sys.argv) == 3:
+        apply(sys.argv[2])
+    elif sys.argv[1:] == ["status"]:
+        try:
+            print(open(STATUS).read(), end="")
+        except FileNotFoundError:
+            raise SystemExit("not applied since boot")
+    else:
+        raise SystemExit(__doc__)
+
+
+main()

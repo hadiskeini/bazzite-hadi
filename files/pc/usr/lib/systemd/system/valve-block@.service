@@ -1,0 +1,16 @@
+[Unit]
+Description=Block the Valve relay sites that user %i lists
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/valve-block apply %i
+CacheDirectory=valve-block
+RuntimeDirectory=valve-block
+RuntimeDirectoryPreserve=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_READ_SEARCH

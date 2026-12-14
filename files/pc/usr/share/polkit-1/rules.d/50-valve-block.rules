@@ -1,0 +1,8 @@
+// Each user may start the block for their own region file, and no other instance.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") == "valve-block@" + subject.user + ".service" &&
+        (action.lookup("verb") == "start" || action.lookup("verb") == "restart")) {
+        return polkit.Result.YES;
+    }
+});
