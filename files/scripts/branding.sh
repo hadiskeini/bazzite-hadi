@@ -3,8 +3,13 @@
 # recompiles the schemas, and before the initramfs module, which puts the restored boot splash into the initramfs.
 set -euo pipefail
 
-# Boot splash: Bazzite overwrote Fedora's watermark; reinstalling fedora-logos restores the original file.
-dnf -y reinstall fedora-logos
+# Boot splash and logo icons: the base ships generic-logos (older bases: fedora-logos with Bazzite's watermark on top).
+if rpm -q fedora-logos >/dev/null; then
+  dnf -y reinstall fedora-logos
+else
+  dnf -y swap generic-logos fedora-logos
+  mv -f /etc/favicon.png.rpmnew /etc/favicon.png
+fi
 
 # Name and logo in Settings > About, fastfetch and the boot menu. ID stays bazzite: Bazzite's own tools read it.
 . /usr/lib/os-release
