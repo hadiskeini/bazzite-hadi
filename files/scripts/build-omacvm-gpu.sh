@@ -35,13 +35,20 @@ gcc -shared -fPIC -O2 -fvisibility=hidden -Wl,-soname,libEGL_omacvm.so.0 -o /out
 work=/tmp/virtio-gpu
 src=$work/drivers/gpu/drm/virtio
 base=https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/gpu/drm/virtio
+ref="?h=v$version"
+# --retry alone does not try again after a failed connection.
+get() { curl --fail --silent --show-error --location --connect-timeout 20 --retry "$1" --retry-delay 15 --retry-all-errors -o "$2" "$3"; }
+# git.kernel.org at times does not answer GitHub's runners. GitHub's mirror of the stable tree has the same tags.
+if ! get 2 /dev/null "$base/Makefile$ref"; then
+  echo "omacvm-gpu: git.kernel.org does not answer: using github.com/gregkh/linux"
+  base=https://raw.githubusercontent.com/gregkh/linux/v$version/drivers/gpu/drm/virtio
+  ref=
+fi
 mkdir -p "$src"
 for f in Makefile virtgpu_debugfs.c virtgpu_display.c virtgpu_drv.c virtgpu_drv.h virtgpu_fence.c virtgpu_gem.c \
          virtgpu_ioctl.c virtgpu_kms.c virtgpu_object.c virtgpu_plane.c virtgpu_prime.c virtgpu_submit.c \
          virtgpu_trace.h virtgpu_trace_points.c virtgpu_vq.c virtgpu_vram.c; do
-  # --retry alone does not try again after a failed connection.
-  curl --fail --silent --show-error --location --connect-timeout 20 --retry 6 --retry-delay 15 --retry-all-errors \
-    -o "$src/$f" "$base/$f?h=v$version"
+  get 6 "$src/$f" "$base/$f$ref"
 done
 # No fuzz: a hunk must fit exactly, so none lands in the wrong place of a newer kernel.
 fits() { patch --dry-run -s -d "$work" -p1 -f -F 0 -i "/src/$1" > /dev/null; }
