@@ -1,0 +1,8 @@
+# yaml-language-server: $schema=https://schema.blue-build.org/module-list-v1.json
+# Both images: native File Roller. The Flatpak cannot run host tools, and its own backends fail on multi-volume RAR.
+modules:
+  - type: dnf
+    install:
+      packages:
+        - file-roller
+        - unar                 # RAR backend where unrar is missing (vm-silverblue)
