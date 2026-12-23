@@ -443,6 +443,7 @@ static void read_source(struct source *s) {
                     *swallowed = true;
                     continue;
                 }
+                if (ev->value == 1) *swallowed = false;
                 if (ev->value == 0 && *swallowed) { *swallowed = false; continue; }
             }
             if (ev->type == EV_KEY) set_clone_key(s, ev->code, ev->value);
