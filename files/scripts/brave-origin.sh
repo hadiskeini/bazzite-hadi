@@ -43,6 +43,6 @@ for f in "$dir"/product_logo_*.png; do
   size="$(basename "$f" | sed -E 's/product_logo_([0-9]+).*/\1/')"
   install -Dm644 "$f" "/usr/share/icons/hicolor/${size}x${size}/apps/brave-origin.png"
 done
-# The rpm may drop a repo file or a daily cron job for its own updates; the image updates it instead.
-rm -f /etc/yum.repos.d/brave-browser*.repo /etc/cron.daily/brave-browser*
+# The rpm installs a daily job (cron and an enabled timer) for its own repo and key; the image updates it instead.
+rm -f /etc/yum.repos.d/brave-*.repo /etc/cron.daily/brave-* /etc/systemd/system/timers.target.wants/brave-*.timer
 echo "brave-origin-beta $ver installed in $dir"

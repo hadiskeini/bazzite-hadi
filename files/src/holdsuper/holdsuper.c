@@ -113,9 +113,6 @@ static int make_kbd(void) {
     ioctl(fd, UI_SET_KEYBIT, KEY_UNKNOWN);
     ioctl(fd, UI_SET_KEYBIT, KEY_F12);
     ioctl(fd, UI_SET_KEYBIT, KEY_Q);
-    ioctl(fd, UI_SET_KEYBIT, KEY_LEFTCTRL);
-    ioctl(fd, UI_SET_KEYBIT, KEY_LEFT);
-    ioctl(fd, UI_SET_KEYBIT, KEY_RIGHT);
     ioctl(fd, UI_SET_PHYS, PHYS_TAG "/kbd");
     struct uinput_setup us = {.id = {.bustype = BUS_VIRTUAL, .vendor = 0x1d6b, .product = 0x5355, .version = 1}};
     snprintf(us.name, sizeof us.name, "holdsuper Super key");

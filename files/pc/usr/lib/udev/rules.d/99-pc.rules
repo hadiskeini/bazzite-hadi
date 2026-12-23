@@ -5,8 +5,7 @@
 #   GROUP+MODE is the deterministic grant: uaccess ACLs are skipped for devices that enumerate before a session exists.
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3554", MODE="0660", GROUP="input", TAG+="uaccess"
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="19f5", MODE="0660", GROUP="input", TAG+="uaccess"
-#   scyroxd's virtual battery device sits under uhid with no USB parent, so idVendor does not match it, and
-#   Bazzite's 92-viia.rules makes every other hidraw node 0666.
+#   scyroxd's virtual battery device sits under uhid with no USB parent, so idVendor does not match it.
 KERNEL=="hidraw*", SUBSYSTEM=="hidraw", KERNELS=="0003:3554:*", MODE="0660", GROUP="input"
 
 # --- /dev/uhid for scyroxd running as a USER unit (decision 8): the daemon exposes the mouse battery as a virtual HID device

@@ -16,6 +16,7 @@ modules:
     repos:
       copr:
         - ilyaz/LACT
+      cleanup: true
     install:
       packages:
         - lact                 # replaces the LACT Flatpak and its helper-written /etc unit
