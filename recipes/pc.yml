@@ -58,7 +58,7 @@ modules:
     kargs:
       - mitigations=off                    # LAN-only single-user box; browsers handle JS Spectre
       - video=DP-3:3840x2160@144e          # 144 Hz console and splash on the 4K panel
-      - amdgpu.ppfeaturemask=0xfff7ffff    # LACT overdrive
+      - amdgpu.ppfeaturemask=0xfff7fffb    # LACT overdrive; without PCIe DPM (0x4), because each link speed change can freeze all CPUs for 2.5 ms
       - nowatchdog                         # no soft/hard lockup watchdog timers: a hung desktop gets a reboot anyway
       - nmi_watchdog=0                     # frees the PMU counter the NMI watchdog holds
       - tsc=reliable                       # no clocksource watchdog (cross-CPU TSC reads); single-socket Zen 3
