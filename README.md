@@ -13,13 +13,17 @@ The OS images for two machines, built with [BlueBuild](https://blue-build.org):
 - `recipes/pc.yml` — facts about pc-bazzite (hardware, kernel arguments, masks)
 - `recipes/vm.yml` — vm-silverblue: base image, build stages, module order
 - `recipes/egl-yuv709.yml` — both images: Brave's EGL vendor that corrects BT.709 colours of hardware-decoded video
-- `recipes/vm-host.yml` — facts about vm-silverblue (Mesa for Venus, the camera module, OmacVM's GPU driver and
+- `recipes/vm-host.yml` — facts about vm-silverblue (the H.264/HEVC drivers, the camera module, OmacVM's GPU driver and
   shims, OmacVM udev rules)
 - `docs/quirks.md` — workarounds that exist only because of a gap elsewhere, and when to check them
 - `files/` — files copied into the images, sources for the build stages, build scripts
 - `.github/workflows/image.yml` — one image: check inputs, build, test the ostree import, move `latest`;
   `build.yml` runs it once per image. `.github/fingerprint/<image>.sh` lists each image's inputs, so a change
   to one image does not rebuild the other.
+
+Third-party actions are pinned to a commit. To update one, get the commit of the new tag with
+`gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`, then change the SHA and the version comment. Do not use the
+SHA from `git/ref/tags`: for an annotated tag it is the tag object, not the commit.
 
 Home config, Flatpaks and Homebrew stay in the `home` repo.
 

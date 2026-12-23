@@ -1,11 +1,11 @@
 name: bluebuild
 on:
   schedule:
-    # Ready well before the PC starts around 18:00. Odd minutes: GitHub delays and drops most near :00.
-    # GitHub can drop a scheduled run, so a second slot backs up the first; it skips if the first built
-    # (job "check"). Cron is UTC: GitHub ignores a "timezone" key.
-    - cron: "37 11 * * *"
-    - cron: "37 13 * * *"
+    # GitHub starts scheduled runs hours late, so the slots are long before the PC starts in the evening.
+    # It can also drop a run (most near :00), so a second slot backs up the first; it skips if the first
+    # built (job "check"). Cron is UTC: GitHub ignores a "timezone" key.
+    - cron: "37 4 * * *"
+    - cron: "37 6 * * *"
   # Branches build through their pull request only; a push to a branch with an open PR would otherwise start a
   # second, identical run (its concurrency group is the branch, not the PR).
   push:

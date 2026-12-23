@@ -39,7 +39,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          inputs=$(bash ".github/fingerprint/${{ inputs.image }}.sh"; echo "week=$(date -u +%G-W%V)")
+          inputs=$(bash ".github/fingerprint/${{ inputs.image }}.sh" && echo "week=$(date -u +%G-W%V)")
           echo "$inputs"
           key=$(printf '%s\n' "$inputs" | sha256sum | cut -c1-32)
           echo "key=inputs-${{ inputs.image }}-$key" >> "$GITHUB_OUTPUT"
@@ -73,13 +73,14 @@ jobs:
       digest: ${{ steps.pushed.outputs.digest }}
     steps:
       - name: Build image
-        uses: blue-build/github-action@v1.13
+        uses: blue-build/github-action@c295af864f2802fc6aea227507af43d35823db81 # v1.13.0
         with:
           recipe: ${{ inputs.recipe }}
           cosign_private_key: ${{ secrets.SIGNING_SECRET }}
           registry_token: ${{ github.token }}
           pr_event_number: ${{ github.event.number }}
           maximize_build_space: true
+          retry_push_count: 3
           # Rebuild the layers so files removed from the base are really gone, and updates download in smaller pieces.
           # chunkah (coreos/chunkah) is the maintained chunker. hhd-dev rechunk is archived, and its images fail to
           # import on ostree 2026.4 ("Corrupted file object"); build_chunked_oci panics in rpm-ostree 2026.2 (#2).
@@ -89,7 +90,7 @@ jobs:
         id: pushed
         run: |
           set -euo pipefail
-          major=$(skopeo inspect --format '{{index .Labels "org.opencontainers.image.version"}}' "docker://${{ inputs.base }}" \
+          major=$(skopeo inspect --retry-times 3 --format '{{index .Labels "org.opencontainers.image.version"}}' "docker://${{ inputs.base }}" \
             | grep -oE '[0-9]+' | head -n1)
           tag="${GITHUB_SHA::7}-staging-$major"
           digest="sha256:$(skopeo inspect --retry-times 3 --raw "docker://$IMAGE:$tag" | sha256sum | cut -d' ' -f1)"
