@@ -21,8 +21,9 @@ What it does per frame (all measured 2026-10-22, memory note `deadlock-antilag-h
   `PACE_JIT_MAX_MS` later so they present just before their flip slot. Lowers average latency ~0.5 ms but makes
   consecutive frames' latency uneven (animation error); left off by decision.
 
-The layer is always loaded and passive: without `PACE_FPS` every call is forwarded untouched and nothing is
-queried or written. Defaults are the measured best: driver anti-lag on, 64 Hz tick predictor, scheduler off.
+The layer is always loaded and passive: without `PACE_FPS`, `VKPACE_LOG`, `PACE_JIT` and `PRESENT_TIMING` it hooks
+only the creation and destruction of devices; the program gets the next layer's functions for all other device
+calls. Defaults are the measured best: driver anti-lag on, 64 Hz tick predictor, scheduler off.
 Launch options for Deadlock on pc-bazzite (the layer paces at the game's VK_AMD_anti_lag call, which RADV exposes
 from Mesa 26.3; `PROTON_RADV=1` makes Proton-Wineland load its bundled RADV, which has it. `+fps_max 0` is the game's own limiter, which must be off):
 
@@ -30,7 +31,7 @@ from Mesa 26.3; `PROTON_RADV=1` makes Proton-Wineland load its bundled RADV, whi
 PROTON_RADV=1 PACE_FPS=141 PROTON_ENABLE_WAYLAND=1 MANGOHUD=0 perf-hold %command% -nojoy +fps_max 0
 ```
 
-`perf-hold` (dotfiles `hosts/pc-bazzite/bin/`) holds the performance power profile while the game runs: the main thread's core then stays near its
+`perf-hold` (`~/home/hosts/pc-bazzite/bin/perf-hold`) holds the performance power profile while the game runs: the main thread's core then stays near its
 maximum clock, and tick frames overrun less often (`cpuab.py` measures it). The hold ends when the game exits.
 
 Add `VKPACE_LOG=/path/to/file.txt` to record a session; without it the layer evaluates no log arguments, does no
@@ -43,5 +44,12 @@ Environment: `VKPACE_DISABLE=1` unload · `VKPACE_LOG` log file · `PACE_FPS` ca
 `PACE_TICK_HZ` (64; 0 disables the predictor) · `PACE_JIT`, `PACE_JIT_MARGIN_MS` (0.5), `PACE_JIT_MAX_MS` (1.5),
 `PACE_JIT_GPU_MS` (5.5 start value) · `PRESENT_TIMING=0` disables flip logging.
 
-`pace_sim.c` is a game-loop simulator for chain tests without a game (build: `cc -O1 -I$(brew --prefix)/include
--o pace_sim pace_sim.c -l:libvulkan.so.1`). It needs Mesa 26.3 or later for a real anti-lag path (`VK_DRIVER_FILES` can point at Proton-Wineland's bundled RADV).
+`pace_sim.c` is a game-loop simulator for chain tests without a game (build it in this folder, in a Fedora container, because the
+host has no Vulkan headers):
+
+```
+podman run --rm --security-opt label=disable -v "$PWD:/w" -w /w registry.fedoraproject.org/fedora:45 \
+  sh -c 'dnf -y install gcc vulkan-headers vulkan-loader-devel && cc -O1 -o pace_sim pace_sim.c -lvulkan'
+```
+
+It needs Mesa 26.3 or later for a real anti-lag path (`VK_DRIVER_FILES` can point at Proton-Wineland's bundled RADV).

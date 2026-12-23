@@ -3,11 +3,12 @@
 // catch-up, the driver's own anti-lag kept underneath (guarded after stalls), optional flip-locked
 // scheduling. Always loaded; passive until PACE_FPS is set. Logs to $VKPACE_LOG when set. README.md.
 // Log lines: P/p present entry/exit, Q present id, F flip timing, W swapchain, A/a anti-lag
-// entry/exit, S pacing record, D device, C pacer config, G proc-addr lookup. Single-device,
-// single-swapchain assumption.
+// entry/exit, S pacing record, D device, C pacer config, G proc-addr lookup. The pacer state is
+// global: only one device of a process can be paced.
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include <vulkan/vk_layer.h>
+#include <stddef.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -23,17 +24,28 @@
 #include <stdarg.h>
 
 static PFN_vkGetInstanceProcAddr next_gipa;
-static PFN_vkGetDeviceProcAddr next_gdpa;
-static PFN_vkQueuePresentKHR next_present;
-static PFN_vkCreateDevice next_create_device;
-static PFN_vkDestroyDevice next_destroy_device;
-static PFN_vkAntiLagUpdateAMD next_antilag;
-static PFN_vkCreateSwapchainKHR next_create_swapchain;
-static PFN_vkDestroySwapchainKHR next_destroy_swapchain;
-static PFN_vkSetSwapchainPresentTimingQueueSizeEXT next_set_queue_size;
-static PFN_vkGetSwapchainTimeDomainPropertiesEXT next_time_domains;
-static PFN_vkGetPastPresentationTimingEXT next_past_timing;
-static VkInstance g_instance; static VkDevice g_device;
+enum { MAXR = 64, MAXS = 4 };
+typedef struct Dev {
+    struct Dev *next; int used; void *_Atomic key;   /* key: the loader's dispatch key, shared by a device and its queues */
+    PFN_vkGetDeviceProcAddr gdpa; VkDevice dev; PFN_vkQueuePresentKHR present; PFN_vkDestroyDevice destroy_device; PFN_vkAntiLagUpdateAMD antilag;
+    PFN_vkCreateSwapchainKHR create_swapchain; PFN_vkDestroySwapchainKHR destroy_swapchain;
+    PFN_vkSetSwapchainPresentTimingQueueSizeEXT set_queue_size; PFN_vkGetSwapchainTimeDomainPropertiesEXT time_domains; PFN_vkGetPastPresentationTimingEXT past_timing;
+    int want_timing, timing_ok; VkSwapchainKHR swapchain; uint64_t domain_id; int domain_kind;
+    VkPastPresentationTimingEXT res[MAXR]; VkPresentStageTimeEXT st[MAXR][MAXS];
+} Dev;
+static Dev *_Atomic devs;                  /* nodes are reused, never freed: dev_of reads the list without a lock */
+static pthread_mutex_t dmu = PTHREAD_MUTEX_INITIALIZER;
+static void *key_of(const void *handle){ return *(void *const *)handle; }
+static Dev *dev_of(const void *handle){ void *k = key_of(handle); for (Dev *d = devs; d; d = d->next) if (d->key == k) return d; return NULL; }
+/* A cleared node; dev_of finds it when the caller sets its key. */
+static Dev *dev_claim(void *key){
+    pthread_mutex_lock(&dmu); Dev *n = NULL;
+    for (Dev *d = devs; d; d = d->next) { if (d->key == key) { d->key = NULL; d->used = 0; } if (!d->used) n = d; }
+    if (n) memset((char *)n + offsetof(Dev, gdpa), 0, sizeof *n - offsetof(Dev, gdpa));
+    else if ((n = calloc(1, sizeof *n))) { n->next = devs; devs = n; }
+    if (n) n->used = 1;
+    pthread_mutex_unlock(&dmu); return n; }
+static void dev_release(Dev *d){ pthread_mutex_lock(&dmu); d->key = NULL; d->used = 0; pthread_mutex_unlock(&dmu); }
 
 /* ---- logging ---- */
 /* Logging is off unless VKPACE_LOG is set. Lines are buffered and written synchronously every
@@ -129,7 +141,8 @@ static int tick_predict(int64_t t_in, int64_t slot, int *learned_heavy){
 
 /* Input stage: the slot for frame f is origin + (f - f0) * T. A late frame gets no sleep and the
  * following frames sleep less until the grid is reached again (catch-up); more than `catchup`
- * periods late rebases the grid so the game never runs several frames back to back. */
+ * periods late rebases the grid so the game never runs several frames back to back. A slot more than
+ * four periods ahead comes from a jump in the frame number and also rebases it. */
 static void pace(int stage, uint64_t frame, int64_t t_in, int64_t t_fwd){
     if (stage == VK_ANTI_LAG_STAGE_INPUT_AMD) {
         int64_t slot, target; int pred = 0, heavy = 0;
@@ -138,7 +151,8 @@ static void pace(int stage, uint64_t frame, int64_t t_in, int64_t t_fwd){
         else {
             if (!grid_valid || frame < f0) { origin = t_fwd; f0 = frame; grid_valid = 1; }
             slot = origin + (int64_t)(frame - f0) * T;
-            if ((double)(t_fwd - slot) > catchup * (double)T) { origin = t_fwd - (int64_t)(frame - f0) * T; slot = t_fwd; rebases++; } }
+            if ((double)(t_fwd - slot) > catchup * (double)T) { origin = t_fwd - (int64_t)(frame - f0) * T; slot = t_fwd; rebases++; }
+            else if (slot - t_fwd > 4 * T) { origin = slot = t_fwd; f0 = frame; rebases++; } }
         target = slot; int64_t extra = 0;
         if (tick_period > 0) {
             pred = tick_predict(t_in, slot, &heavy);
@@ -173,19 +187,18 @@ static void open_log(void){ if (fd >= 0 || log_on) return; const char *p = geten
     logline("# start realtime_ns=%lld monotonic_ns=%lld\n", (long long)r.tv_sec * 1000000000LL + r.tv_nsec, (long long)now_ns()); pace_init(); }
 
 /* ---- present timing ---- */
-static int want_timing = 1, timing_ok; static VkSwapchainKHR g_swapchain; static uint64_t domain_id; static int domain_kind = -1;
 static VkPresentStageFlagsEXT stage_mask = VK_PRESENT_STAGE_QUEUE_OPERATIONS_END_BIT_EXT | VK_PRESENT_STAGE_REQUEST_DEQUEUED_BIT_EXT | VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT | VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_VISIBLE_BIT_EXT;
 static uint64_t present_counter;
 
-static void harvest_timing(void){
-    VkPastPresentationTimingInfoEXT info = { .sType = VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_INFO_EXT, .flags = VK_PAST_PRESENTATION_TIMING_ALLOW_PARTIAL_RESULTS_BIT_EXT | VK_PAST_PRESENTATION_TIMING_ALLOW_OUT_OF_ORDER_RESULTS_BIT_EXT, .swapchain = g_swapchain };
+static void harvest_timing(Dev *d){
+    VkPastPresentationTimingInfoEXT info = { .sType = VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_INFO_EXT, .flags = VK_PAST_PRESENTATION_TIMING_ALLOW_PARTIAL_RESULTS_BIT_EXT | VK_PAST_PRESENTATION_TIMING_ALLOW_OUT_OF_ORDER_RESULTS_BIT_EXT, .swapchain = d->swapchain };
     VkPastPresentationTimingPropertiesEXT props = { .sType = VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_PROPERTIES_EXT };
-    if (next_past_timing(g_device, &info, &props) < 0 || props.presentationTimingCount == 0) return;
-    enum { MAXR = 64, MAXS = 4 }; static VkPastPresentationTimingEXT res[MAXR]; static VkPresentStageTimeEXT st[MAXR][MAXS];
+    if (d->past_timing(d->dev, &info, &props) < 0 || props.presentationTimingCount == 0) return;
+    VkPastPresentationTimingEXT *res = d->res;
     uint32_t n = props.presentationTimingCount; if (n > MAXR) n = MAXR;
-    for (uint32_t i = 0; i < n; i++) { memset(&res[i], 0, sizeof res[i]); res[i].sType = VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_EXT; res[i].presentStageCount = MAXS; res[i].pPresentStages = st[i]; }
+    for (uint32_t i = 0; i < n; i++) { memset(&res[i], 0, sizeof res[i]); res[i].sType = VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_EXT; res[i].presentStageCount = MAXS; res[i].pPresentStages = d->st[i]; }
     props.presentationTimingCount = n; props.pPresentationTimings = res;
-    if (next_past_timing(g_device, &info, &props) < 0) return;
+    if (d->past_timing(d->dev, &info, &props) < 0) return;
     for (uint32_t i = 0; i < props.presentationTimingCount; i++) {
         for (uint32_t s = 0; s < res[i].presentStageCount; s++) if (res[i].pPresentStages[s].stage == VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT && res[i].pPresentStages[s].time) {
             uint64_t id = res[i].presentId; int64_t ft = (int64_t)res[i].pPresentStages[s].time;
@@ -203,47 +216,47 @@ static void harvest_timing(void){
         snprintf(line + o, sizeof line - o, "\n"); logline("%s", line); } }
 
 static VKAPI_ATTR VkResult VKAPI_CALL vkpace_CreateSwapchainKHR(VkDevice dev, const VkSwapchainCreateInfoKHR *ci, const VkAllocationCallbacks *al, VkSwapchainKHR *sc){
-    VkResult r = VK_ERROR_INITIALIZATION_FAILED; timing_ok = 0;
-    if (want_timing && !(ci->flags & VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT) && next_set_queue_size && next_past_timing && next_time_domains) {
+    Dev *d = dev_of(dev); VkResult r = VK_ERROR_INITIALIZATION_FAILED; d->timing_ok = 0;
+    if (d->want_timing && !(ci->flags & VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT) && d->set_queue_size && d->past_timing && d->time_domains) {
         VkSwapchainCreateInfoKHR c = *ci; c.flags |= VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT | VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR;
-        r = next_create_swapchain(dev, &c, al, sc);
+        r = d->create_swapchain(dev, &c, al, sc);
         if (r == VK_SUCCESS) {
-            timing_ok = 1; g_swapchain = *sc;
-            next_set_queue_size(dev, *sc, 128);
+            d->timing_ok = 1; d->swapchain = *sc;
+            d->set_queue_size(dev, *sc, 128);
             uint64_t counter = 0; VkSwapchainTimeDomainPropertiesEXT td = { .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_TIME_DOMAIN_PROPERTIES_EXT };
-            if (next_time_domains(dev, *sc, &td, &counter) >= 0 && td.timeDomainCount) {
+            if (d->time_domains(dev, *sc, &td, &counter) >= 0 && td.timeDomainCount) {
                 VkTimeDomainKHR kinds[16]; uint64_t ids[16]; if (td.timeDomainCount > 16) td.timeDomainCount = 16; td.pTimeDomains = kinds; td.pTimeDomainIds = ids;
-                if (next_time_domains(dev, *sc, &td, &counter) >= 0) { domain_id = ids[0]; domain_kind = kinds[0];
-                    for (uint32_t i = 0; i < td.timeDomainCount; i++) { logline("T domain kind=%d id=%llu\n", (int)kinds[i], (unsigned long long)ids[i]); if (kinds[i] == VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR) { domain_id = ids[i]; domain_kind = kinds[i]; } } } } } }
-    if (r != VK_SUCCESS) r = next_create_swapchain(dev, ci, al, sc);
-    logline("W %lld timing=%d mode=%d images=%u %ux%u flags=0x%x domain=%d\n", (long long)now_ns(), timing_ok, (int)ci->presentMode, ci->minImageCount, ci->imageExtent.width, ci->imageExtent.height, ci->flags, domain_kind);
+                if (d->time_domains(dev, *sc, &td, &counter) >= 0) { d->domain_id = ids[0]; d->domain_kind = kinds[0];
+                    for (uint32_t i = 0; i < td.timeDomainCount; i++) { logline("T domain kind=%d id=%llu\n", (int)kinds[i], (unsigned long long)ids[i]); if (kinds[i] == VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR) { d->domain_id = ids[i]; d->domain_kind = kinds[i]; } } } } } }
+    if (r != VK_SUCCESS) r = d->create_swapchain(dev, ci, al, sc);
+    logline("W %lld timing=%d mode=%d images=%u %ux%u flags=0x%x domain=%d\n", (long long)now_ns(), d->timing_ok, (int)ci->presentMode, ci->minImageCount, ci->imageExtent.width, ci->imageExtent.height, ci->flags, d->domain_kind);
     return r; }
 static VKAPI_ATTR void VKAPI_CALL vkpace_DestroySwapchainKHR(VkDevice dev, VkSwapchainKHR sc, const VkAllocationCallbacks *al){
-    if (sc == g_swapchain) { timing_ok = 0; g_swapchain = VK_NULL_HANDLE; } next_destroy_swapchain(dev, sc, al); }
+    Dev *d = dev_of(dev); if (sc == d->swapchain) { d->timing_ok = 0; d->swapchain = VK_NULL_HANDLE; } d->destroy_swapchain(dev, sc, al); }
 
 /* ---- hooks ---- */
 static VKAPI_ATTR VkResult VKAPI_CALL vkpace_QueuePresentKHR(VkQueue q, const VkPresentInfoKHR *info){
-    int64_t t0 = now_ns(); VkResult r;
-    if (timing_ok && info->swapchainCount == 1 && info->pSwapchains[0] == g_swapchain) {
+    int64_t t0 = now_ns(); VkResult r; Dev *d = dev_of(q);
+    if (d->timing_ok && info->swapchainCount == 1 && info->pSwapchains[0] == d->swapchain) {
         uint64_t id = ++present_counter; int has_id = 0;
         pthread_mutex_lock(&pmu); pring[id % PRING].id = id; pring[id % PRING].present_t = t0; pring[id % PRING].flip_t = 0;
         if (fring[rt_frame % RING].frame == rt_frame) fring[rt_frame % RING].id = id; pthread_mutex_unlock(&pmu);
         int has_timing = 0;
         for (const VkBaseInStructure *p = info->pNext; p; p = p->pNext) { if (p->sType == VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR || p->sType == VK_STRUCTURE_TYPE_PRESENT_ID_KHR) has_id = 1; if (p->sType == VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT) has_timing = 1; }
-        if (has_timing) { present_counter--; logline("P %lld %ld\n", (long long)t0, tid()); r = next_present(q, info); logline("p %lld %ld\n", (long long)now_ns(), tid()); return r; }
+        if (has_timing) { present_counter--; logline("P %lld %ld\n", (long long)t0, tid()); r = d->present(q, info); logline("p %lld %ld\n", (long long)now_ns(), tid()); return r; }
         VkPresentId2KHR pid = { .sType = VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR, .pNext = info->pNext, .swapchainCount = 1, .pPresentIds = &id };
-        VkPresentTimingInfoEXT ti = { .sType = VK_STRUCTURE_TYPE_PRESENT_TIMING_INFO_EXT, .timeDomainId = domain_id, .presentStageQueries = stage_mask };
+        VkPresentTimingInfoEXT ti = { .sType = VK_STRUCTURE_TYPE_PRESENT_TIMING_INFO_EXT, .timeDomainId = d->domain_id, .presentStageQueries = stage_mask };
         VkPresentTimingsInfoEXT tis = { .sType = VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT, .pNext = has_id ? info->pNext : (const void *)&pid, .swapchainCount = 1, .pTimingInfos = &ti };
         VkPresentInfoKHR c = *info; c.pNext = &tis;
         logline("P %lld %ld\nQ %llu %d\n", (long long)t0, tid(), (unsigned long long)id, has_id);
-        r = next_present(q, &c);
+        r = d->present(q, &c);
         logline("p %lld %ld\n", (long long)now_ns(), tid());
-        harvest_timing();
-    } else { logline("P %lld %ld\n", (long long)t0, tid()); r = next_present(q, info); logline("p %lld %ld\n", (long long)now_ns(), tid()); }
+        harvest_timing(d);
+    } else { logline("P %lld %ld\n", (long long)t0, tid()); r = d->present(q, info); logline("p %lld %ld\n", (long long)now_ns(), tid()); }
     return r; }
 
 static VKAPI_ATTR void VKAPI_CALL vkpace_AntiLagUpdateAMD(VkDevice dev, const VkAntiLagDataAMD *d){
-    int64_t t_in = now_ns();
+    int64_t t_in = now_ns(); PFN_vkAntiLagUpdateAMD next_antilag = dev_of(dev)->antilag;
     const VkAntiLagPresentationInfoAMD *pi = d ? d->pPresentationInfo : NULL;
     int stage = pi ? (int)pi->stage : -1; uint64_t frame = pi ? pi->frameIndex : 0;
     logline("A %lld %ld %d %u %d %llu\n", (long long)t_in, tid(), d ? (int)d->mode : -1, d ? d->maxFPS : 0, stage, (unsigned long long)frame);
@@ -271,18 +284,19 @@ static VKAPI_ATTR VkResult VKAPI_CALL vkpace_CreateInstance(const VkInstanceCrea
     if (!li) return VK_ERROR_INITIALIZATION_FAILED;
     next_gipa = li->u.pLayerInfo->pfnNextGetInstanceProcAddr; li->u.pLayerInfo = li->u.pLayerInfo->pNext;
     PFN_vkCreateInstance ci_fn = (PFN_vkCreateInstance)next_gipa(NULL, "vkCreateInstance");
-    VkResult r = ci_fn(ci, al, inst); if (r == VK_SUCCESS) { g_instance = *inst; open_log(); } return r; }
+    VkResult r = ci_fn(ci, al, inst); if (r == VK_SUCCESS) open_log(); return r; }
 
 static VKAPI_ATTR VkResult VKAPI_CALL vkpace_CreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci, const VkAllocationCallbacks *al, VkDevice *dev){
     VkLayerDeviceCreateInfo *li = (VkLayerDeviceCreateInfo *)ci->pNext;
     while (li && !(li->sType == VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO && li->function == VK_LAYER_LINK_INFO)) li = (VkLayerDeviceCreateInfo *)li->pNext;
     if (!li) return VK_ERROR_INITIALIZATION_FAILED;
-    PFN_vkGetInstanceProcAddr gipa = li->u.pLayerInfo->pfnNextGetInstanceProcAddr; next_gdpa = li->u.pLayerInfo->pfnNextGetDeviceProcAddr; li->u.pLayerInfo = li->u.pLayerInfo->pNext;
-    next_create_device = (PFN_vkCreateDevice)gipa(NULL, "vkCreateDevice");
+    PFN_vkGetInstanceProcAddr gipa = li->u.pLayerInfo->pfnNextGetInstanceProcAddr; PFN_vkGetDeviceProcAddr gdpa = li->u.pLayerInfo->pfnNextGetDeviceProcAddr; li->u.pLayerInfo = li->u.pLayerInfo->pNext;
+    VkLayerDeviceLink *const chain_after_us = li->u.pLayerInfo;
+    PFN_vkCreateDevice next_create_device = (PFN_vkCreateDevice)gipa(NULL, "vkCreateDevice");
     int has_ext = 0; for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) if (!strcmp(ci->ppEnabledExtensionNames[i], "VK_AMD_anti_lag")) has_ext = 1;
     int feat = -1; for (const VkBaseInStructure *p = (const VkBaseInStructure *)ci->pNext; p; p = p->pNext)
         if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD) feat = ((const VkPhysicalDeviceAntiLagFeaturesAMD *)p)->antiLag ? 1 : 0;
-    const char *e = getenv("PRESENT_TIMING"); if (e) want_timing = atoi(e);
+    int want_timing; const char *e = getenv("PRESENT_TIMING"); if (e) want_timing = atoi(e);
     /* the PyroFling latency layer (Mora) drains the same timing queue; leave it to it */
     else if ((e = getenv("LATENCY_MEASUREMENT")) && atoi(e)) want_timing = 0;
     else want_timing = log_on || jit_on;   /* flip feedback costs two driver calls per present; only the log and the scheduler use it */
@@ -296,30 +310,37 @@ static VKAPI_ATTR VkResult VKAPI_CALL vkpace_CreateDevice(VkPhysicalDevice pd, c
         VkPhysicalDevicePresentTimingFeaturesEXT fpt = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT, .pNext = &fid, .presentTiming = VK_TRUE };
         VkDeviceCreateInfo c = *ci; c.pNext = &fpt; c.enabledExtensionCount = n; c.ppEnabledExtensionNames = names;
         r = next_create_device(pd, &c, al, dev); added = r == VK_SUCCESS; }
-    if (r != VK_SUCCESS) r = next_create_device(pd, ci, al, dev);
+    if (r != VK_SUCCESS) { li->u.pLayerInfo = chain_after_us; r = next_create_device(pd, ci, al, dev); }
     if (r != VK_SUCCESS) return r;
-    g_device = *dev;
-    next_antilag = (PFN_vkAntiLagUpdateAMD)next_gdpa(*dev, "vkAntiLagUpdateAMD");
-    next_present = (PFN_vkQueuePresentKHR)next_gdpa(*dev, "vkQueuePresentKHR");
-    next_create_swapchain = (PFN_vkCreateSwapchainKHR)next_gdpa(*dev, "vkCreateSwapchainKHR");
-    next_destroy_swapchain = (PFN_vkDestroySwapchainKHR)next_gdpa(*dev, "vkDestroySwapchainKHR");
-    if (added) { next_set_queue_size = (PFN_vkSetSwapchainPresentTimingQueueSizeEXT)next_gdpa(*dev, "vkSetSwapchainPresentTimingQueueSizeEXT");
-        next_time_domains = (PFN_vkGetSwapchainTimeDomainPropertiesEXT)next_gdpa(*dev, "vkGetSwapchainTimeDomainPropertiesEXT");
-        next_past_timing = (PFN_vkGetPastPresentationTimingEXT)next_gdpa(*dev, "vkGetPastPresentationTimingEXT"); }
-    logline("D %lld ext=%d feature=%d next=%d nexts=%u timing_ext=%d timing_fns=%d\n", (long long)now_ns(), has_ext, feat, next_antilag != NULL, ci->enabledExtensionCount, added, next_set_queue_size && next_time_domains && next_past_timing);
-    next_destroy_device = (PFN_vkDestroyDevice)next_gdpa(*dev, "vkDestroyDevice"); return r; }
+    PFN_vkDestroyDevice destroy_device = (PFN_vkDestroyDevice)gdpa(*dev, "vkDestroyDevice");
+    Dev *d = dev_claim(key_of(*dev)); if (!d) { destroy_device(*dev, al); return VK_ERROR_OUT_OF_HOST_MEMORY; }
+    d->dev = *dev; d->gdpa = gdpa; d->destroy_device = destroy_device; d->want_timing = want_timing; d->domain_kind = -1;
+    d->antilag = (PFN_vkAntiLagUpdateAMD)gdpa(*dev, "vkAntiLagUpdateAMD");
+    d->present = (PFN_vkQueuePresentKHR)gdpa(*dev, "vkQueuePresentKHR");
+    d->create_swapchain = (PFN_vkCreateSwapchainKHR)gdpa(*dev, "vkCreateSwapchainKHR");
+    d->destroy_swapchain = (PFN_vkDestroySwapchainKHR)gdpa(*dev, "vkDestroySwapchainKHR");
+    if (added) { d->set_queue_size = (PFN_vkSetSwapchainPresentTimingQueueSizeEXT)gdpa(*dev, "vkSetSwapchainPresentTimingQueueSizeEXT");
+        d->time_domains = (PFN_vkGetSwapchainTimeDomainPropertiesEXT)gdpa(*dev, "vkGetSwapchainTimeDomainPropertiesEXT");
+        d->past_timing = (PFN_vkGetPastPresentationTimingEXT)gdpa(*dev, "vkGetPastPresentationTimingEXT"); }
+    d->key = key_of(*dev);
+    logline("D %lld ext=%d feature=%d next=%d nexts=%u timing_ext=%d timing_fns=%d\n", (long long)now_ns(), has_ext, feat, d->antilag != NULL, ci->enabledExtensionCount, added, d->set_queue_size && d->time_domains && d->past_timing);
+    return r; }
 
-static VKAPI_ATTR void VKAPI_CALL vkpace_DestroyDevice(VkDevice dev, const VkAllocationCallbacks *al){ log_shutdown(); next_destroy_device(dev, al); }
+static VKAPI_ATTR void VKAPI_CALL vkpace_DestroyDevice(VkDevice dev, const VkAllocationCallbacks *al){
+    if (!dev) return;
+    log_shutdown(); Dev *d = dev_of(dev); PFN_vkDestroyDevice destroy_device = d->destroy_device; dev_release(d); destroy_device(dev, al); }
 __attribute__((destructor)) static void fini(void){ log_shutdown(); }
 
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkpace_GetDeviceProcAddr(VkDevice dev, const char *name){
-    if (!strcmp(name, "vkQueuePresentKHR")) return (PFN_vkVoidFunction)vkpace_QueuePresentKHR;
-    if (!strcmp(name, "vkAntiLagUpdateAMD")) { logline("G %lld %ld\n", (long long)now_ns(), tid()); return (PFN_vkVoidFunction)vkpace_AntiLagUpdateAMD; }
-    if (!strcmp(name, "vkCreateSwapchainKHR")) return (PFN_vkVoidFunction)vkpace_CreateSwapchainKHR;
-    if (!strcmp(name, "vkDestroySwapchainKHR")) return (PFN_vkVoidFunction)vkpace_DestroySwapchainKHR;
-    if (!strcmp(name, "vkDestroyDevice")) return (PFN_vkVoidFunction)vkpace_DestroyDevice;
     if (!strcmp(name, "vkGetDeviceProcAddr")) return (PFN_vkVoidFunction)vkpace_GetDeviceProcAddr;
-    return next_gdpa ? next_gdpa(dev, name) : NULL; }
+    if (!strcmp(name, "vkDestroyDevice")) return (PFN_vkVoidFunction)vkpace_DestroyDevice;
+    Dev *d = dev ? dev_of(dev) : NULL; if (!d) return NULL;
+    if (!T && !log_on && !d->want_timing) return d->gdpa(dev, name);
+    if (!strcmp(name, "vkAntiLagUpdateAMD")) { logline("G %lld %ld\n", (long long)now_ns(), tid()); return (PFN_vkVoidFunction)vkpace_AntiLagUpdateAMD; }
+    if (!strcmp(name, "vkQueuePresentKHR") && d->present) return (PFN_vkVoidFunction)vkpace_QueuePresentKHR;
+    if (!strcmp(name, "vkCreateSwapchainKHR") && d->create_swapchain) return (PFN_vkVoidFunction)vkpace_CreateSwapchainKHR;
+    if (!strcmp(name, "vkDestroySwapchainKHR") && d->destroy_swapchain) return (PFN_vkVoidFunction)vkpace_DestroySwapchainKHR;
+    return d->gdpa(dev, name); }
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkpace_GetInstanceProcAddr(VkInstance inst, const char *name){
     if (!strcmp(name, "vkCreateInstance")) return (PFN_vkVoidFunction)vkpace_CreateInstance;
     if (!strcmp(name, "vkCreateDevice")) return (PFN_vkVoidFunction)vkpace_CreateDevice;
