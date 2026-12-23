@@ -66,15 +66,12 @@ done
 section "Integrations"
 if [[ ! -e $PORTS/org.omacvm.clipboard ]]; then
   off "Clipboard" "no port org.omacvm.clipboard"
-elif [[ $XDG_CURRENT_DESKTOP == GNOME ]]; then
+else
   port=$(readlink -f $PORTS/org.omacvm.clipboard)
   shell=$(pgrep -u "$UID" -x gnome-shell | head -1)
   [[ -n $shell ]] && ls -l /proc/$shell/fd 2>/dev/null | grep -q " $port\$" &&
     ok "Clipboard" "GNOME Shell holds the port (omacvm-integration@local)" ||
     bad "Clipboard" "GNOME Shell does not hold the port (gnome-extensions info omacvm-integration@local)"
-else
-  systemctl --user -q is-active omacvm-clipboard && ok "Clipboard" "omacvm-clipboard running" ||
-    bad "Clipboard" "omacvm-clipboard not running (journalctl --user -u omacvm-clipboard)"
 fi
 if [[ ! -e $PORTS/org.omacvm.battery ]]; then
   off "Battery" "no port org.omacvm.battery (battery=on in the VM folder's features)"

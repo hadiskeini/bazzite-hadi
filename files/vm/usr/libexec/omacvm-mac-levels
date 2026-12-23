@@ -29,16 +29,17 @@ def log(message):
 
 
 def run(*args):
-    return subprocess.run(args, capture_output=True, text=True, timeout=10)
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        log(f"no answer in 10 s: {' '.join(args)}")
+        return subprocess.CompletedProcess(args, 1, "", "")
 
 
 def sink_state():
-    try:
-        vol, mute = run("pactl", "get-sink-volume", SINK).stdout, run("pactl", "get-sink-mute", SINK).stdout
-    except subprocess.TimeoutExpired:
-        return None
+    vol, mute = run("pactl", "get-sink-volume", SINK).stdout, run("pactl", "get-sink-mute", SINK).stdout
     percents = [int(w.rstrip("%")) for w in vol.split() if w.endswith("%")]
-    if not percents:
+    if not percents or not mute:
         return None
     return {"volume": round(sum(percents) / len(percents)), "muted": "yes" in mute}
 

@@ -3,7 +3,7 @@
 
 OmacVM.app streams only the MacBook's built-in camera (it picks it first, also with the lid closed).
 This runs upstream's omacvm-camera unchanged as a module, with two differences: its device is
-/dev/video43, and its source is a plain TCP connection to mac/webcam-stream.py on the Mac (launchd,
+/dev/video43, and its source is a plain TCP connection to mac/webcam-server.py on the Mac (Hammerspoon,
 port 5800 on the fast network) instead of OmacVM Bridge. As upstream: black frames while nothing
 comes, connected (and the Mac's webcam on) only while an app reads the camera.
 """

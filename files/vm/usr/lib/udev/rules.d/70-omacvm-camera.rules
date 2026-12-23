@@ -2,6 +2,6 @@
 # uaccess added. The Mac's camera for the logged-in user (uaccess, before 73-seat-late.rules)
 # and the video group; OmacVM.app's virtio port for omacvm-camera.
 KERNEL=="video42", SUBSYSTEM=="video4linux", GROUP="video", MODE="0660", TAG+="uaccess"
-# omacvm-usbcam: a Mac USB webcam (mac/webcam-stream.py).
+# omacvm-usbcam: a Mac USB webcam (mac/webcam-server.py).
 KERNEL=="video43", SUBSYSTEM=="video4linux", GROUP="video", MODE="0660", TAG+="uaccess"
 SUBSYSTEM=="virtio-ports", ATTR{name}=="org.omacvm.camera", GROUP="video", MODE="0660", TAG+="uaccess"

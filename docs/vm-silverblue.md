@@ -22,7 +22,9 @@ guest agents in `files/vm`. Home config is in `~/home` (host `vm-silverblue`); t
 4. In the VM folder on the Mac: `venus-ready` (the image's Mesa is new enough), and in `features`
    `scroll-momentum=on` and `bridge=on`. Shut the VM down and start it again: the app reads `features` only at
    start.
-5. Home: `~/home` (`bootstrap.sh`, then `sys`).
+5. In the VM: `hostnamectl set-hostname vm-silverblue` (`~/home` finds its host profile by this name).
+6. Home: `~/home` (`bootstrap.sh`, then `sys`). For docker commands on rootless Podman:
+   `systemctl --user enable --now podman.socket`.
 
 ## What the image has from OmacVM
 
@@ -35,10 +37,11 @@ guest agents in `files/vm`. Home config is in `~/home` (host `vm-silverblue`); t
 | Sound delay | `omacvm-audio-latency` (user, and the app through the guest agent) | The app calls `/usr/local/bin/omacvm-audio-latency`: a tmpfiles link to `/usr/libexec/qemu-ga/fsfreeze-hook.d/`, where Fedora's policy gives the label the agent may run. The freeze hook runs only `/etc/qemu-ga/fsfreeze-hook.d`. |
 | Mac folder at `~/Mac` | `omacvm-mac-folder` (system) | virtio-9p, when the app shares a folder. |
 | Touch ID for sudo, sudo -i, polkit | `omacvm-touchid`, `omacvm-touchid-note`, PAM lines (`files/scripts/install-omacvm-touchid.sh`), polkit rule and drop-in | The key is the only part not in the image. The password works either way. |
-| Clipboard, Mac volume and brightness, battery | `omacvm-clipboard`, `omacvm-bridge-events`, `omacvm-mac-levels`, `omacvm-battery` | |
+| Mac volume and brightness, battery | `omacvm-bridge-events`, `omacvm-mac-levels`, `omacvm-battery` | |
 
-GNOME's integration (the `omacvm-integration@local` extension) is not in the image: it is in `~/home`
-(`hosts/vm-silverblue`).
+GNOME's integration (the `omacvm-integration@local` extension, with the clipboard) is not in the image: it is in
+`~/home` (`hosts/vm-silverblue`). The extension `hold-super@hadi.local`, which gives `omacvm-side-buttons` its settings,
+is in the image: the same files as in the PC's image (`files/shared`).
 
 ## Rules
 
@@ -56,12 +59,15 @@ GNOME's integration (the `omacvm-integration@local` extension) is not in the ima
   other display swipe to its VM Space (or Ctrl+arrow there). Hammerspoon cannot do it: `hs.spaces.gotoSpace`
   fails for full-screen Spaces on a second display, and the VM grabs Ctrl+arrow.
 - Volume, brightness and keyboard light: OmacVM Bridge on the Mac takes those keys while the VM is in front and
-  sets the Mac's own; the VM shows the level in GNOME's OSD. Keep the VM's own volume at 100 %. Set up once:
+  sets the Mac's own; the VM shows the level in GNOME's OSD. `omacvm-mac-levels` keeps the volume of the VM's "Mac"
+  output equal to the Mac's. Set up once:
   - Mac: `~/Applications/OmacVM.app/Contents/Resources/omacvm/src/bridge/mac/install.sh --prebuilt
     ~/Applications/OmacVM.app/Contents/Helpers/OmacVMBridge.app`, and `bridge=on` in the VM folder's `features`.
   - VM: copy the Mac's `~/Library/Application Support/omacvm-bridge/token` to `~/.config/omacvm-bridge/token` (0600).
 - Caps Lock as Super: macOS sends Caps Lock to the VM only as a toggle, so `mac/caps-lock.lua` makes it F17 with
   `hidutil` while OmacVM is in front, and `omacvm-side-buttons` turns F17 back into a held Caps Lock.
+- Pointer after the Mac's lock screen: `mac/pointer-after-unlock.lua` in Hammerspoon brings Finder and then the VM to
+  the front, else the pointer has no image.
 - Clicks on the screen edge in full screen: `mac/screen-edges.lua` moves a press on the outermost point one point
   inward. There macOS starts to resize the VM window, and the VM gets no events until the release.
 - A three-finger click cannot be told apart: while OmacVM is in front, macOS gives Hammerspoon no touch events.
@@ -93,6 +99,6 @@ GNOME's integration (the `omacvm-integration@local` extension) is not in the ima
 
 The agents in `files/vm` came from silverblue-omacvm (github.com/hadiskeini/silverblue-omacvm, archived) at
 commit `8f76930`. Its copies were from OmacVM at commit `51083a5` (`omacvm-app-host`: `6810c07`); local changes
-since then: `omacvm-gestures` (three-finger tap), `omacvm-side-buttons` (Caps Lock, "ping" and "click"). In the
+since then: `omacvm-gestures` (three-finger tap), `omacvm-side-buttons` (Caps Lock). In the
 image the paths changed from `/usr/local/bin` and `/usr/local/libexec/omacvm` to `/usr/libexec`. Licences:
 `/usr/share/licenses/omacvm-guest/`.

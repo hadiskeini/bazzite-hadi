@@ -13,7 +13,6 @@ With no extension connected, Super goes down at once on the press, so the first
 wheel notch already has Super; a tap still releases Super and then clicks BTN_EXTRA.
 F17 = Caps Lock (mac/caps-lock.lua): a held Caps Lock, so the session's xkb option
 (GNOME caps:hyper) applies as on the PC.
-"ping" answers "pong"; "click" presses BTN_TASK and answers "ok".
 """
 import asyncio
 import os
@@ -24,12 +23,11 @@ from evdev import ecodes as e
 KEY_BACK, KEY_FWD, KEY_CAPS, KEY_MID = e.KEY_F18, e.KEY_F19, e.KEY_F17, e.KEY_F16
 OWN = "omacvm-side-buttons"
 SUPER = e.KEY_LEFTMETA
-PICK = e.BTN_TASK
 hold_ms, overview, combos = 200, False, False
 
 kbd = evdev.UInput({e.EV_KEY: [SUPER, e.KEY_CAPSLOCK, e.KEY_F12, e.KEY_Q]}, name=f"{OWN} Super key")
 # libinput takes a device for a pointer only with relative axes.
-mouse = evdev.UInput({e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE, e.BTN_SIDE, e.BTN_EXTRA, PICK],
+mouse = evdev.UInput({e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE, e.BTN_SIDE, e.BTN_EXTRA],
                       e.EV_REL: [e.REL_X, e.REL_Y]}, name=f"{OWN} buttons")
 
 state, used, timer = "idle", False, None
@@ -158,20 +156,10 @@ async def scan():
 
 async def client(reader, writer):
     global hold_ms, overview, combos, clients
-    extension = False   # a ping or click connection must not turn off Super at once
+    clients += 1
     try:
         async for line in reader:
             cmd, _, arg = line.decode().strip().partition(" ")
-            if cmd in ("ping", "click"):
-                if cmd == "click":
-                    tap(mouse, PICK, 1)
-                    tap(mouse, PICK, 0)
-                writer.write(b"pong\n" if cmd == "ping" else b"ok\n")
-                await writer.drain()
-                continue
-            if not extension:
-                extension = True
-                clients += 1
             if cmd == "hold" and arg.isdigit() and 50 <= int(arg) <= 2000:
                 hold_ms = int(arg)
             elif cmd == "overview" and arg in ("0", "1"):
@@ -179,10 +167,9 @@ async def client(reader, writer):
             elif cmd == "combos" and arg in ("0", "1"):
                 combos = arg == "1"
     finally:
-        if extension:
-            clients -= 1
-            if not clients:
-                combos = False
+        clients -= 1
+        if not clients:
+            combos = False
         writer.close()
 
 
