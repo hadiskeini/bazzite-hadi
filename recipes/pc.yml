@@ -63,6 +63,7 @@ modules:
       - nmi_watchdog=0                     # frees the PMU counter the NMI watchdog holds
       - tsc=reliable                       # no clocksource watchdog (cross-CPU TSC reads); single-socket Zen 3
       - libahci.ignore_sss=1               # scan the SATA ports in parallel: one SSD, five empty ports
+      - rd.timeout=90                      # a missing root device fails; the initqueue drop-in bypasses dracut's limit
 
   - type: gschema-overrides
     include:
