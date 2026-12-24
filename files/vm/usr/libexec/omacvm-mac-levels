@@ -4,7 +4,8 @@
   - Volume: the VM's "Mac" output (90-omacvm-mac-output.conf) does not apply its volume and mute; they are
     kept equal to the Mac's.
   - Brightness: the backlight "omacvm" (module omacvm_backlight, 0-100) is kept equal to the Mac's display
-    brightness. Written through logind, as the session's user may; read by polling (sysfs, no events).
+    brightness. Written through logind, as the session's user may; read from sysfs when the kernel reports a
+    change (poll on actual_brightness).
 The Mac side is OmacVM Bridge: its "audio" ({"output": {"volume": 0-1, "muted"}}) and "display"
 ({"brightness": 0-1}) events, and `omacvm-bridge volume|mute|brightness` to set. A change that only repeats
 the value the other side has is not sent back, so the two sides never chase each other. The Mac reports each
@@ -12,6 +13,7 @@ value it was sent, late: during quick steps those echoes of older steps are not 
 """
 import json
 import pathlib
+import select
 import subprocess
 import threading
 import time
@@ -124,9 +126,27 @@ def volume_to_mac():
         time.sleep(3)
 
 
-def brightness_to_mac():
+def backlight_changes():
+    """Yields once at the start and then after each write to the backlight; an absent backlight is looked for
+    every 5 s."""
     while True:
-        time.sleep(0.25)
+        try:
+            # Unbuffered: only a read that reaches the kernel arms the next poll. Without it poll returns at once.
+            with open(BACKLIGHT.with_name("actual_brightness"), "rb", buffering=0) as changed:
+                poller = select.poll()
+                poller.register(changed, select.POLLPRI | select.POLLERR)
+                while True:
+                    changed.seek(0)
+                    changed.read()
+                    yield
+                    poller.poll()
+        except OSError:
+            pass
+        time.sleep(5)
+
+
+def brightness_to_mac():
+    for _ in backlight_changes():
         level = backlight()
         with lock:
             if level is None or mac["brightness"] is None or level == mac["brightness"]:

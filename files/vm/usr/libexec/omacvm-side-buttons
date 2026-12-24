@@ -15,7 +15,10 @@ F17 = Caps Lock (mac/caps-lock.lua): a held Caps Lock, so the session's xkb opti
 (GNOME caps:hyper) applies as on the PC.
 """
 import asyncio
+import ctypes
+import fcntl
 import os
+import struct
 
 import evdev
 from evdev import ecodes as e
@@ -23,6 +26,8 @@ from evdev import ecodes as e
 KEY_BACK, KEY_FWD, KEY_CAPS, KEY_MID = e.KEY_F18, e.KEY_F19, e.KEY_F17, e.KEY_F16
 OWN = "omacvm-side-buttons"
 SUPER = e.KEY_LEFTMETA
+WHEEL = (e.REL_WHEEL, e.REL_HWHEEL)
+EVIOCSMASK = 0x40104593   # _IOW('E', 0x93, struct input_mask); python-evdev has no call for it
 hold_ms, overview, combos = 200, False, False
 
 kbd = evdev.UInput({e.EV_KEY: [SUPER, e.KEY_CAPSLOCK, e.KEY_F12, e.KEY_Q]}, name=f"{OWN} Super key")
@@ -131,24 +136,42 @@ async def watch(dev):
                 tap(kbd, e.KEY_CAPSLOCK, ev.value)
                 if ev.value:
                     other_input()
-            elif (ev.type == e.EV_KEY and ev.value == 1) or (ev.type == e.EV_REL and ev.code in (e.REL_WHEEL, e.REL_HWHEEL)):
+            elif (ev.type == e.EV_KEY and ev.value == 1) or (ev.type == e.EV_REL and ev.code in WHEEL):
                 other_input()
     except OSError:
         pass   # the device went away; the scan below finds it again
 
 
+def mask(dev):
+    """Keeps pointer motion, touch positions and scan codes away from this process: of those types watch() uses
+    only the wheel notches. The mask is this reader's own; the desktop still gets every event of the device."""
+    try:
+        for ev_type, codes in ((e.EV_REL, WHEEL), (e.EV_ABS, ()), (e.EV_MSC, ())):
+            # The kernel refuses a size that is not a multiple of an unsigned long.
+            bits = ctypes.c_ulong(sum(1 << code for code in codes))
+            fcntl.ioctl(dev.fd, EVIOCSMASK, struct.pack("IIQ", ev_type, ctypes.sizeof(bits), ctypes.addressof(bits)))
+    except OSError:
+        pass   # a kernel without event masks: watch() gets and ignores the other events
+
+
 async def scan():
-    watched = set()
+    # rejected: path -> inode of the device node. A new device that reuses the path has a new node.
+    watched, rejected = set(), {}
     while True:
         for path in evdev.list_devices():
             if path in watched:
+                continue
+            node = os.stat(path).st_ino
+            if rejected.get(path) == node:
                 continue
             dev = evdev.InputDevice(path)
             keys = dev.capabilities().get(e.EV_KEY, [])
             if dev.name.startswith(OWN) or not (KEY_FWD in keys or e.BTN_LEFT in keys):
                 dev.close()
+                rejected[path] = node
                 continue
             watched.add(path)
+            mask(dev)
             task = asyncio.create_task(watch(dev))
             task.add_done_callback(lambda _t, p=path: watched.discard(p))
         await asyncio.sleep(5)
