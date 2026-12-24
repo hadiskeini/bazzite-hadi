@@ -314,9 +314,11 @@ static void release_all(void) {
 static void close_sources(void) {
     if (!n_grabbed()) return;
     release_all();
+    // Ungrab all first: a node stays grabbed but unread while the ungrab and the close of another node wait for RCU.
+    for (int i = 0; i < MAX_SRC; i++)
+        if (srcs[i].fd >= 0) ioctl(srcs[i].fd, EVIOCGRAB, 0);
     for (int i = 0; i < MAX_SRC; i++) {
         if (srcs[i].fd < 0) continue;
-        ioctl(srcs[i].fd, EVIOCGRAB, 0);
         close(srcs[i].fd);
         srcs[i].fd = -1;
     }
@@ -399,8 +401,16 @@ static void resync(struct source *s) {
     if (!TEST_BIT(button, keys) && state != IDLE && btn_src == s) on_button(s, 0);
 }
 
+// Every other write to a uinput device must come after a flush, or the events change order.
+static void flush_clone(struct source *s, const struct input_event *out, size_t *n) {
+    size_t len = *n * sizeof *out;
+    *n = 0;
+    if (len && write(s->clone, out, len) != (ssize_t)len && errno != EAGAIN)
+        logmsg("clone write: %s", strerror(errno));
+}
+
 static void read_source(struct source *s) {
-    struct input_event evs[256];
+    struct input_event evs[256], out[256];
     for (;;) {
         ssize_t n = read(s->fd, evs, sizeof evs);
         if (n < 0) {
@@ -413,28 +423,37 @@ static void read_source(struct source *s) {
             return;
         }
         if (n == 0) return;
-        size_t count = (size_t)n / sizeof *evs;
+        size_t count = (size_t)n / sizeof *evs, n_out = 0;
         for (size_t i = 0; i < count; i++) {
             struct input_event *ev = &evs[i];
             if (ev->type == EV_SYN && ev->code == SYN_DROPPED) { s->dropping = true; continue; }
             if (s->dropping) {
-                if (ev->type == EV_SYN && ev->code == SYN_REPORT) { s->dropping = false; resync(s); }
+                if (ev->type == EV_SYN && ev->code == SYN_REPORT) {
+                    s->dropping = false;
+                    flush_clone(s, out, &n_out);
+                    resync(s);
+                }
                 continue;
             }
-            if (ev->type == EV_KEY && ev->code == button) { on_button(s, ev->value); continue; }
+            if (ev->type == EV_KEY && ev->code == button) {
+                flush_clone(s, out, &n_out);
+                on_button(s, ev->value);
+                continue;
+            }
             if (state != IDLE) {
                 bool other = (ev->type == EV_KEY && ev->value == 1) ||
                              (ev->type == EV_REL && (ev->code == REL_WHEEL || ev->code == REL_HWHEEL ||
                                                      ev->code == REL_WHEEL_HI_RES || ev->code == REL_HWHEEL_HI_RES));
                 if (other) {
                     used = true;
-                    if (state == PENDING) resolve_hold();
+                    if (state == PENDING) { flush_clone(s, out, &n_out); resolve_hold(); }
                 }
             }
             if (ev->type == EV_KEY && (ev->code == BTN_MIDDLE || ev->code == BTN_SIDE)) {
                 bool *swallowed = ev->code == BTN_MIDDLE ? &swallowed_middle : &swallowed_side;
                 if (ev->value == 1 && combos && state == HELD) {
                     int key = ev->code == BTN_MIDDLE ? KEY_F12 : KEY_Q;
+                    flush_clone(s, out, &n_out);
                     emit(kbd_fd, EV_KEY, key, 1); syn(kbd_fd);
                     emit(kbd_fd, EV_KEY, key, 0); syn(kbd_fd);
                     *swallowed = true;
@@ -444,9 +463,11 @@ static void read_source(struct source *s) {
                 if (ev->value == 0 && *swallowed) { *swallowed = false; continue; }
             }
             if (ev->type == EV_KEY) set_clone_key(s, ev->code, ev->value);
-            if (write(s->clone, ev, sizeof *ev) != sizeof *ev && errno != EAGAIN)
-                logmsg("clone write: %s", strerror(errno));
+            out[n_out++] = *ev;
         }
+        flush_clone(s, out, &n_out);
+        // evdev returns every complete packet that fits, so a short read has emptied the queue.
+        if ((size_t)n < sizeof evs) return;
     }
 }
 
