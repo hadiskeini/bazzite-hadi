@@ -41,11 +41,11 @@ modules:
       - branding.sh
 
   - type: copy
-    from: holdsuper
+    from: build
     src: /out/holdsuper
     dest: /usr/bin/
   - type: copy
-    from: vkpace
+    from: build
     src: /out/libvkpace.so
     dest: /usr/lib64/vkpace/
 

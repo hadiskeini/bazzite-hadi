@@ -8,47 +8,34 @@ image-version: 45
 # Replaces the default tags: a build never moves :latest. The workflow moves it after the import test.
 alt-tags:
   - staging
+# Build tools that nothing on the VM uses. Nushell is mounted for the build only.
+nushell-version: none
+cosign-version: none
+blue-build-tag: none
 
 stages:
-  - name: egl-yuv709
-    from: registry.fedoraproject.org/fedora:45
+  # One stage for all that is compiled, on the image's own base: its kernel is the kernel that boots.
+  # recipes/egl-yuv709.yml names it for both images.
+  - name: build
+    from: quay.io/fedora/fedora-silverblue:45
     modules:
       - type: files
         files:
           - source: src/egl-yuv709
-            destination: /src
-      - type: script
-        snippets:
-          - dnf -y install gcc && mkdir -p /out && gcc -O2 -Wall -fPIC -shared -o /out/libEGL_yuv709.so.0 /src/egl-yuv709.c -ldl
-
-  - name: v4l2loopback
-    from: quay.io/fedora/fedora-silverblue:45
-    modules:
-      - type: script
-        scripts:
-          - build-v4l2loopback.sh
-  - name: omacvm-gpu
-    from: quay.io/fedora/fedora-silverblue:45
-    modules:
-      - type: files
-        files:
+            destination: /src/egl-yuv709
           - source: src/omacvm-gpu
-            destination: /src
-      - type: script
-        scripts:
-          - build-omacvm-gpu.sh
-  - name: omacvm-modules
-    from: quay.io/fedora/fedora-silverblue:45
-    modules:
-      - type: files
-        files:
+            destination: /src/omacvm-gpu
           - source: src/omacvm-battery
-            destination: /src/omacvm-battery
+            destination: /src/omacvm-modules/omacvm-battery
           - source: src/omacvm-backlight
-            destination: /src/omacvm-backlight
+            destination: /src/omacvm-modules/omacvm-backlight
       - type: script
         scripts:
+          - build-vm-setup.sh
+          - build-v4l2loopback.sh
+          - build-omacvm-gpu.sh
           - build-omacvm-modules.sh
+          - build-egl-yuv709.sh
 
 modules:
   - from-file: vm-host.yml
@@ -61,6 +48,9 @@ modules:
   - type: script
     snippets:
       - rm -rf /run/dnf /run/selinux-policy
-  # Last: puts the udev rules and the v4l2loopback module into the initramfs.
+  # After all modules that change its content: puts the udev rules and the v4l2loopback module into the initramfs.
   - type: initramfs
   - type: signing
+  - type: script
+    scripts:
+      - stable-layers.sh

@@ -47,7 +47,7 @@ modules:
         - inputattach-cec-units
 
   - type: copy
-    from: scyrox-tools
+    from: build
     src: /usr/lib/scyrox-tools
     dest: /usr/lib/scyrox-tools
   - type: script
@@ -62,6 +62,7 @@ modules:
       - nowatchdog                         # no soft/hard lockup watchdog timers: a hung desktop gets a reboot anyway
       - nmi_watchdog=0                     # frees the PMU counter the NMI watchdog holds
       - tsc=reliable                       # no clocksource watchdog (cross-CPU TSC reads); single-socket Zen 3
+      - libahci.ignore_sss=1               # scan the SATA ports in parallel: one SSD, five empty ports
 
   - type: gschema-overrides
     include:

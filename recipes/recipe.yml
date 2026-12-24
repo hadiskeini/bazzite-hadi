@@ -8,48 +8,27 @@ image-version: testing
 # Replaces the default tags: a build never moves :latest. The workflow moves it after the import test.
 alt-tags:
   - staging
+# Nushell is mounted for the build only: no module here needs it on the host. Cosign: the base has its own.
+nushell-version: none
+cosign-version: none
 
 stages:
-  - name: holdsuper
+  # One stage for all that is compiled: one toolchain install. recipes/egl-yuv709.yml names it for both images.
+  - name: build
     from: registry.fedoraproject.org/fedora:45
     modules:
       - type: files
         files:
           - source: src/holdsuper
-            destination: /src
-      - type: script
-        snippets:
-          - dnf -y install gcc && mkdir -p /out && gcc -O2 -Wall -Wextra -o /out/holdsuper /src/holdsuper.c
-
-  - name: vkpace
-    from: registry.fedoraproject.org/fedora:45
-    modules:
-      - type: files
-        files:
+            destination: /src/holdsuper
           - source: src/vkpace
-            destination: /src
-      - type: script
-        snippets:
-          - dnf -y install gcc vulkan-headers && mkdir -p /out && gcc -shared -fPIC -O2 -Wall -Wno-misleading-indentation -o /out/libvkpace.so /src/vkpace.c -lm -lpthread
-
-  - name: egl-yuv709
-    from: registry.fedoraproject.org/fedora:45
-    modules:
-      - type: files
-        files:
+            destination: /src/vkpace
           - source: src/egl-yuv709
-            destination: /src
+            destination: /src/egl-yuv709
       - type: script
-        snippets:
-          - dnf -y install gcc && mkdir -p /out && gcc -O2 -Wall -fPIC -shared -o /out/libEGL_yuv709.so.0 /src/egl-yuv709.c -ldl
-
-  - name: scyrox-tools
-    from: registry.fedoraproject.org/fedora:45
-    modules:
-      - type: script
-        snippets:
-          # Pinned commit: the repo has no tags. Bump it here to update.
-          - dnf -y install python3 git && python3 -m venv /usr/lib/scyrox-tools && /usr/lib/scyrox-tools/bin/pip install --no-cache-dir "git+https://github.com/hadiskeini/scyrox-tools@ae8d7e32513f0a09ba8347cd8fbe95493e57de91"
+        scripts:
+          - build-pc.sh
+          - build-egl-yuv709.sh
 
 modules:
   - from-file: shared.yml
@@ -60,6 +39,10 @@ modules:
   - type: script
     snippets:
       - rm -rf /run/dnf /run/selinux-policy
-  # Last: puts the restored boot splash and the modprobe.d/modules-load.d changes into the initramfs.
+  # After all modules that change its content: puts the restored boot splash and the modprobe.d/modules-load.d
+  # changes into the initramfs.
   - type: initramfs
   - type: signing
+  - type: script
+    scripts:
+      - stable-layers.sh

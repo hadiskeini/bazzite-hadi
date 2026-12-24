@@ -6,6 +6,6 @@ modules:
       - source: egl-yuv709
         destination: /
   - type: copy
-    from: egl-yuv709
+    from: build
     src: /out/libEGL_yuv709.so.0
     dest: /usr/lib64/brave-origin/
