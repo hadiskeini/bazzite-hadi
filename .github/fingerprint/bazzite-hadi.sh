@@ -16,6 +16,7 @@ extensions=$(for pk in 307 352 3960; do
 done | paste -sd, -)
 echo "extensions=$extensions"
 # The repo files this image is built from: a change to the VM image alone does not rebuild this one.
-files=$(git ls-files -s -- . ':!recipes/vm.yml' ':!recipes/vm-host.yml' ':!files/vm' ':!files/scripts/vm-freeworld.sh' \
-  ':!files/scripts/build-v4l2loopback.sh' ':!.github/fingerprint/silverblue-vm.sh' ':!*.md' | sha256sum | cut -c1-64)
+files=$(git ls-files -s -- . ':!recipes/vm.yml' ':!recipes/vm-host.yml' ':!files/vm' ':!files/src/omacvm-*' \
+  ':!files/scripts/*vm-*' ':!files/scripts/build-v4l2loopback.sh' ':!tools' ':!.github/fingerprint/silverblue-vm.sh' \
+  ':!*.md' | sha256sum | cut -c1-64)
 echo "files=$files"

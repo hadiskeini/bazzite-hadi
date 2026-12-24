@@ -25,6 +25,9 @@ Third-party actions are pinned to a commit. To update one, get the commit of the
 `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`, then change the SHA and the version comment. Do not use the
 SHA from `git/ref/tags`: for an annotated tag it is the tag object, not the commit.
 
+The BlueBuild CLI is pinned too: `cli_version` in `image.yml` is an exact release tag of `blue-build/cli`. Update it by
+hand to the newest tag from `gh api repos/blue-build/cli/releases/latest --jq .tag_name`.
+
 Home config, Flatpaks and Homebrew stay in the `home` repo.
 
 ## Switch to it
